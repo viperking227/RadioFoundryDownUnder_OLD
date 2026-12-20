@@ -38,8 +38,8 @@ SEND_CALLS = {"request", "frame", "split_request"}
 # serial bootloader's (serial_loader.py), and the AnyTone update loader's, whose frame() takes a flash address
 SKIP_DIRS = {"stub", "__pycache__", "node_modules", ".venv"}
 SKIP_FILES = {"tools/serial_loader.py", "tools/anytone_update.py", "tools/rfoundry/tests/test_anytone.py"}
-# KISS (tools/aprs_gate.py) has command numbers from its own standard
-KISS_FILES = {"tools/aprs_gate.py"}
+# KISS (tools/aprs_gate.py, tools/kiss_probe.py) has command numbers from its own standard
+KISS_FILES = {"tools/aprs_gate.py", "tools/kiss_probe.py"}
 CMD_NAME = re.compile(r"(^|_)(CMD|COMMAND)(_|$)")
 
 

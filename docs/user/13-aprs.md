@@ -190,3 +190,21 @@ In USB network mode the radio does both without the helper. APRS programs connec
 port 8001 directly ([Services on the radio](15-usb-network.md#services-on-the-radio)). The radio logs in to an
 APRS-IS server itself ([APRS-IS from the radio](15-usb-network.md#aprs-is-from-the-radio)). KISS on USB must be on
 for both.
+
+## Any packet program, not only APRS
+
+**KISS on USB** is also a plain packet port for programs that drive a KISS TNC rather than an APRS one: the AX.25
+tools (`kissattach`, `yafic`, `yfkiss`), a NET/ROM or PACTOR program, a Reticulum node. Turn on **general packet
+mode** first. The radio then sends and receives whole over-the-air packets, error check included, from and to any
+callsign and of any packet type, and APRS's limit of three packets then one every ten seconds becomes a packet rate.
+Set it so it survives a power cut:
+
+    tools/rfoundry_debug.py aprs set kiss_raw 1
+
+or let the program ask for it; `tools/kiss_probe.py --port <radio port> probe` does that and shows what the radio
+answers, and `tools/kiss_probe.py --port <radio port> monitor` prints every packet the radio hears. Leave it off and
+the radio stays an APRS TNC: only your own callsign's APRS packets go out, and only APRS packets come back.
+
+What does not change: the packet frequency is the APRS frequency (or the custom frequency in its settings), 1200
+baud AFSK; the radio waits for a clear channel before it keys; and it still refuses a packet whose error check does
+not add up, on the air and from the computer.
