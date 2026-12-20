@@ -388,7 +388,8 @@ UDP port 3334 in USB network mode, where the host port runs over the network). T
 
 Port 0 only. DATA frames are checked (section 3) and queued for RF; TXDELAY, PERSIST and SLOTTIME are accepted and
 ignored (the engine's own CSMA applies); SetHardware 'G' carries an APRS-IS line, 'N' an NMEA sentence. To the host:
-received frames (RX builds) as KISS DATA, and lines for APRS-IS as SetHardware 'G'.
+received frames (RX builds) as KISS DATA, and lines for APRS-IS as SetHardware 'G'. These are the APRS program's
+rules; 9.2 is the port as a general packet TNC.
 
 The serial port and KISS over TCP ([tcp-services.md](tcp-services.md) 4) share one KISS decoder. While one input is
 in the middle of a frame, the other's bytes are dropped and counted (`kiss.contended`), and that frame is lost. An
@@ -418,6 +419,35 @@ in the radio's own APRS-IS client (`CONFIG_NET_APRSIS`, `tcp-services.md` 7), wh
 - Digipeater (RX builds, off): fill-in (WIDE1-1 only) or wide (WIDE1-1 and WIDE2-N), also our own call in the path;
   our call inserted before the WIDE entry, marked used (traced), the hop count decremented; duplicates suppressed
   for 30 s.
+
+### 9.2 General packet mode (`kiss_raw`)
+
+The KISS above is APRS-shaped: a data frame is an AX.25 frame without its FCS, its source must be our callsign in a
+UI frame with no layer 3 (section 3), only APRS frames come back, and the host gets a burst of 3 frames then one per
+10 s. That suits an APRS program; it is not a TNC. With `kiss_raw` on - `aprs set kiss_raw 1` on the debug link
+(saved, `SETTINGS_APRS2_KISS_RAW`, read back as `set.aprs_kiss_raw`), or a SetHardware 'R' frame carrying one byte
+0/1, which holds only until the next power cut - the port becomes a general packet port for anything that drives a
+KISS TNC (`ax25tools`, `kissattach`, a NET/ROM or PACTOR program, Reticulum's KISS interface, `tools/kiss_probe.py`):
+
+- DATA both ways is a whole over-the-air frame: its FCS on the end (`ax25_fcs`, low byte first), as a KISS TNC puts
+  it. From the host the FCS is checked and taken off - the queue and the HDLC encoder work on the frame without it
+  and add their own on the way out; to the host it is computed and added. A frame whose FCS does not check is
+  refused and counted (`aprs.host_dropped`): KISS framing itself carries no error check.
+- Any addresses, any control byte, any protocol identifier. The callsign and APRS frame rules are APRS's, not a
+  TNC's. What still applies is what applies to our own transmission: the amateur band and the rest of section 3,
+  the queue and CSMA of section 6, and the transmitter's own limits.
+- Received: everything the demodulator accepts (its own FCS good), not only APRS frames, whole with the FCS. The
+  engine still parses and lists what it can; a frame it cannot parse is counted `aprs.rx_bad` and passed on the
+  same, which is the difference from the APRS mode, where it never reaches the host.
+- Rate: a burst of 6 then one per 500 ms (`HOST_BURST_RAW`, `HOST_REFILL_RAW_MS`). The queue (2 frames, 480 B) and
+  the airtime at 1200 baud are the real limits.
+- Unchanged: everything the engine sends itself, the iGate lines, NMEA, the one decoder shared by the serial port
+  and KISS over TCP, and the 30 s TNC mode.
+
+Not written: the extended hardware parameters (SetHardwareParams / SetNewParams, commands 0x09 and 0x0C, and the
+Return that answers them) - TXDELAY, PERSIST and SLOTTIME stay radio settings and their commands are ignored; and
+frames that are not AX.25 at all, for a stack that brings its own framing, are refused with the FCS check, so a
+transparent mode is still open.
 
 ## 10. UI
 
@@ -484,7 +514,7 @@ debug link (`rfoundry_debug.py aprs set`) and later by qdmr through the native c
 
 `settings_t` (`core/settings/settings.h`), taken only when `aprs_stored` is 1, else the defaults: `aprs_flags`
 (TX, SmartBeaconing, compressed, after PTT, boot, KISS, narrow, RX), `aprs_flags2` (iGate, iGate TX, messaging, UDT,
-to APRS-IS, mute), `aprs_region`, `aprs_ssid`, `aprs_freq_hz`, `aprs_dmr_dst`, `aprs_interval_s`, `aprs_distance_m`,
+to APRS-IS, mute, KISS raw), `aprs_region`, `aprs_ssid`, `aprs_freq_hz`, `aprs_dmr_dst`, `aprs_interval_s`, `aprs_distance_m`,
 `aprs_symbol`, `aprs_path`, `aprs_level`, `aprs_power` (0 = the radio's current level, n = the board's level n - 1),
 `aprs_txdelay`, `aprs_misc` bits 0-3 (via, digipeater). The position fields in the same record (`aprs_lat`,
 `aprs_lon`, `aprs_alt_m`, `aprs_pos_src`, the DMR GPS Info flag, `aprs_misc` bits 4-7) are the position service's
@@ -534,7 +564,8 @@ Host: `make -C tests/host` runs `aprsTest` (spec vectors: AX.25, FCS, stuffing, 
 triggers, the iGate rules, a modulate / demodulate loop; `--sweep` prints the decode rate against SNR, `--wav DIR`
 writes `aprs_test_44k1.wav` with three frames) and `aprsRadioTest` (the engine with the radio core: beacons on the
 air decoded back, the minimum interval, CSMA on a busy channel, PTT cutting a transmission, the not-amateur block,
-manual and after-PTT triggers, KISS and NMEA from the host, messages with acks, the station list, digipeating and
+manual and after-PTT triggers, KISS and NMEA from the host, the general packet mode both ways (a whole frame of any
+addresses out, a non-APRS frame back with its FCS, a broken FCS refused), messages with acks, the station list,
 the iGate both ways, the DMR position source, a packet as AFSK audio through the PCM stream into the station list
 only on the APRS frequency). `usrpNetTest` checks the stream's APRS ring. `adcPcmTest` checks the ADC ring and a
 packet sampled as 12-bit readings off mid-scale, decoded by the demodulator at 9600 Hz. `tests/host/aprs_wav_check.sh` feeds the WAV to Direwolf's `atest`

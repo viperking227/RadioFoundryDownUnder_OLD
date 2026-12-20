@@ -28,6 +28,7 @@
 
 #define KISS_TAG_IS_LINE	'G'	// SetHardware: an APRS-IS (TNC2) line
 #define KISS_TAG_NMEA		'N'	// SetHardware: an NMEA sentence
+#define KISS_TAG_RAW	'R'	// SetHardware: general packet mode, one byte 0/1 (docs/spec/aprs.md 9.2)
 
 #define KISS_FRAME_MAX		(1u + AX25_TNC2_MAX)	// the type byte and the largest payload we take
 

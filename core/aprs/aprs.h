@@ -70,6 +70,7 @@ typedef struct {
 	bool dmr_udt;		// ETSI UDT location, else Motorola LRRP
 	uint32_t dmr_dst;	// destination ID (private call)
 	bool kiss;		// KISS TNC on the host port
+	bool kiss_raw;		// general packet mode: KISS data frames are whole over-the-air AX.25 frames
 	bool to_is;		// our beacons to APRS-IS through the host helper
 	bool rx_on;		// receive on the APRS frequency (boards with a receive path)
 	bool igate;		// RF -> APRS-IS
@@ -267,6 +268,9 @@ bool aprs_send_message(const char *to, const char *text);
 bool aprs_send_message_opts(const char *to, const char *text, uint8_t flags);
 // RAM-only override for bench tests (debug link): the callsign ("" = back to the settings / codeplug)
 void aprs_set_test_call(const char *call);
+// General packet mode on/off from a host (a KISS SetHardware 'R' frame): RAM only, not saved, like the bench
+// callsign override. The saved setting is the debug link's set.aprs_kiss_raw
+void aprs_kiss_raw_set(bool on);
 // A KISS data frame (AX.25 without FCS) from the host for RF: checked (our callsign as the source, rate limit)
 bool aprs_host_frame(const uint8_t *frame, size_t n, uint32_t now_ms);
 // An APRS-IS line from the host helper (KISS SetHardware 'G')
@@ -307,6 +311,7 @@ static inline bool aprs_send_message_opts(const char *to, const char *text, uint
 	return false;
 }
 static inline void aprs_set_test_call(const char *call) { (void)call; }
+static inline void aprs_kiss_raw_set(bool on) { (void)on; }
 #endif
 
 #endif

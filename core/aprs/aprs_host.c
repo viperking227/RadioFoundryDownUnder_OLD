@@ -79,6 +79,8 @@ void aprs_host_kiss_frame(const uint8_t *f, size_t n, uint32_t now_ms)
 	case KISS_CMD_SETHW:
 		if (n >= 2 && f[1] == KISS_TAG_IS_LINE) {
 			aprs_host_is_line((const char *)f + 2, n - 2u, now_ms);
+		} else if (n >= 3 && f[1] == KISS_TAG_RAW) {
+			aprs_kiss_raw_set(f[2] != 0);	// general packet mode, RAM only (aprs.md 9.2)
 		} else if (n >= 2 && f[1] == KISS_TAG_NMEA) {
 			position_nmea((const char *)f + 2, n - 2u, false, now_ms);
 		}

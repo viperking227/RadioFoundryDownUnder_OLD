@@ -25,6 +25,9 @@
 // 2^32 ms (49.7 days)
 #define STATION_POS_MS	(24u * 3600000u)
 #define HOST_BURST	3		// KISS frames from the host: a burst of 3, then one per HOST_REFILL_MS
+#define HOST_BURST_RAW	6		// general packet mode: a burst of 6, then one per 500 ms: the frames go as
+						// fast as the air takes them, the queue and CSMA are the real limit (9.2)
+#define HOST_REFILL_RAW_MS	500u
 #define HOST_REFILL_MS	10000u
 #define MSG_RETRY_MS	30000u		// message retries at 30, 60, 120 s
 #define MSG_DUP_MS	30000u
@@ -487,22 +490,36 @@ static void ring_skip(size_t n)
 
 // One frame into the ring, whole or not at all: its length (type and data), the type, the data. KISS escaping is
 // done on the way out, so a frame takes its own size here, not up to twice that
-static void host_emit(uint8_t type, const uint8_t *data, size_t n)
+// with_fcs: the FCS goes on the end, so the host gets the whole over-the-air frame (general packet mode, 9.2)
+static void host_emit_fcs(uint8_t type, const uint8_t *data, size_t n, bool with_fcs)
 {
+	size_t len = n + (with_fcs ? 2u : 0u);
+
 	if (!aprs_s.cfg.kiss) {
 		return;
 	}
-	if (3u + n > (size_t)(OUT_RING - aprs_s.r_len)) {
+	if (3u + len > (size_t)(OUT_RING - aprs_s.r_len)) {
 		aprs_s.v.host_dropped++;
 		return;
 	}
-	ring_put((uint8_t)((n + 1u) & 0xFFu));
-	ring_put((uint8_t)((n + 1u) >> 8));
+	ring_put((uint8_t)((len + 1u) & 0xFFu));
+	ring_put((uint8_t)((len + 1u) >> 8));
 	ring_put(type);
 	for (size_t i = 0; i < n; i++) {
 		ring_put(data[i]);
 	}
+	if (with_fcs) {
+		uint16_t fcs = ax25_fcs(data, n);
+
+		ring_put((uint8_t)(fcs & 0xFFu));
+		ring_put((uint8_t)(fcs >> 8));
+	}
 	aprs_s.v.host_out++;
+}
+
+static void host_emit(uint8_t type, const uint8_t *data, size_t n)
+{
+	host_emit_fcs(type, data, n, false);
 }
 
 // An APRS-IS line to the host helper: SetHardware, 'G', the line
@@ -604,6 +621,18 @@ void aprs_ax25_view(aprs_view_t *v)
 #endif
 }
 
+// The host's transmit allowance: APRS's own rate limit, or general packet mode's, where the frames go as fast as the
+// air can take them. Lock held
+static uint8_t host_burst(void)
+{
+	return aprs_s.cfg.kiss_raw ? HOST_BURST_RAW : HOST_BURST;
+}
+
+static uint32_t host_refill_ms(void)
+{
+	return aprs_s.cfg.kiss_raw ? HOST_REFILL_RAW_MS : HOST_REFILL_MS;
+}
+
 void aprs_ax25_init(uint32_t now_ms)
 {
 	aprs_s.host_tokens = HOST_BURST;
@@ -631,11 +660,11 @@ void aprs_ax25_tick(uint32_t now_ms)
 	if (aprs_s.rf_wait && (int32_t)(now_ms - aprs_s.rf_next_ms) >= 0) {
 		aprs_s.rf_wait = false;
 	}
-	while (aprs_s.host_tokens < HOST_BURST && now_ms - aprs_s.host_refill_ms >= HOST_REFILL_MS) {
+	while (aprs_s.host_tokens < host_burst() && now_ms - aprs_s.host_refill_ms >= host_refill_ms()) {
 		aprs_s.host_tokens++;
-		aprs_s.host_refill_ms += HOST_REFILL_MS;
+		aprs_s.host_refill_ms += host_refill_ms();
 	}
-	if (aprs_s.host_tokens >= HOST_BURST) {
+	if (aprs_s.host_tokens >= host_burst()) {
 		aprs_s.host_refill_ms = now_ms;
 	}
 #if CONFIG_APRS_RX
@@ -915,13 +944,19 @@ void aprs_rx_frame(const uint8_t *frame, size_t n, uint32_t now_ms)
 	bool ok = ax25_decode(frame, n, &f) && f.control == AX25_CONTROL_UI && f.pid == AX25_PID_NONE;
 	LOCK();
 	aprs_s.now = now_ms;
+	if (aprs_s.cfg.kiss_raw) {
+		// General packet mode: everything the demodulator accepted, whole, whatever its control and protocol
+		// identifiers. What the host makes of it is the host's business (aprs.md 9.2)
+		host_emit_fcs(KISS_CMD_DATA, frame, n, true);
+	} else if (ok) {
+		host_emit(KISS_CMD_DATA, frame, n);
+	}
 	if (!ok) {
-		aprs_s.v.rx_bad++;
+		aprs_s.v.rx_bad++;	// not APRS: the engine has no use for it (in general packet mode the host has it)
 		UNLOCK();
 		return;
 	}
 	aprs_s.v.rx_frames++;
-	host_emit(KISS_CMD_DATA, frame, n);
 	if (aprs_s.me_ok && ax25_addr_equal(&f.src, &aprs_s.me)) {
 		UNLOCK();
 		return;		// our own packet, digipeated back
@@ -1314,6 +1349,16 @@ bool aprs_send_message(const char *to, const char *text)
 	return aprs_send_message_opts(to, text, APRS_MSG_ACK);
 }
 
+// General packet mode from a host (a KISS SetHardware 'R' frame): RAM only, like the bench callsign override. The
+// saved setting is the debug link's set.aprs_kiss_raw (aprs.md 9.2)
+void aprs_kiss_raw_set(bool on)
+{
+	LOCK();
+	aprs_s.cfg.kiss_raw = on;
+	aprs_changed();
+	UNLOCK();
+}
+
 void aprs_set_test_call(const char *call)
 {
 	LOCK();
@@ -1398,16 +1443,37 @@ bool aprs_msg_delete(uint8_t i)
 
 // --- Host link and GPS ---
 
+// General packet mode (aprs.md 9.2): the host's frame is a whole over-the-air AX.25 frame with its FCS on the end.
+// The FCS is checked and taken off here: the queue and the HDLC encoder work on the frame without it, and add their
+// own on the way out. Any control and protocol identifier and any addresses: a TNC sends what its host gives it
+static bool host_frame_raw(const uint8_t *frame, size_t n)
+{
+	if (n < HDLC_FRAME_MIN || n > AX25_FRAME_MAX + 2u) {
+		return false;
+	}
+	if ((uint16_t)(frame[n - 2u] | (frame[n - 1u] << 8)) != ax25_fcs(frame, n - 2u)) {
+		return false;
+	}
+	return queue_raw(K_HOST, frame, n - 2u);
+}
+
 bool aprs_host_frame(const uint8_t *frame, size_t n, uint32_t now_ms)
 {
 	ax25_frame_t f;
-	bool ok = ax25_decode(frame, n, &f) && f.control == AX25_CONTROL_UI;
+	bool ax25_ok = ax25_decode(frame, n, &f) && f.control == AX25_CONTROL_UI;
+	bool ok;
 	LOCK();
 	aprs_s.v.host_in++;
-	// Station identification: the source must be our callsign (any SSID); the APRS rules (amateur frequency,
-	// callsign) apply as to our own packets; a burst of HOST_BURST, then one per HOST_REFILL_MS
-	ok = ok && aprs_s.cfg.kiss && aprs_s.me_ok && strcmp(f.src.call, aprs_s.me.call) == 0 && aprs_s.host_tokens > 0 &&
-	     aprs_s.block == APRS_OK && queue_raw(K_HOST, frame, n);
+	// Station identification: in APRS mode the source must be our callsign (any SSID) in an APRS UI frame, and the
+	// APRS rules (amateur frequency, callsign) apply as to our own packets; the host may send a burst of
+	// HOST_BURST, then one frame per HOST_REFILL_MS. General packet mode (9.2) takes any whole frame whose FCS
+	// checks, from anyone to anyone, at a packet rate
+	ok = aprs_s.cfg.kiss && aprs_s.host_tokens > 0 && aprs_s.block == APRS_OK;
+	if (ok) {
+		ok = aprs_s.cfg.kiss_raw ? host_frame_raw(frame, n)
+			: (ax25_ok && aprs_s.me_ok && strcmp(f.src.call, aprs_s.me.call) == 0 &&
+			   queue_raw(K_HOST, frame, n));
+	}
 	if (ok) {
 		aprs_s.host_tokens--;
 	} else {

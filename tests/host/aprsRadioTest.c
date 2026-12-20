@@ -998,6 +998,87 @@ static void test_host_kiss_nmea(void)
 	CHECK(host_out_has("GQ1TST-7>" APRS_TOCALL ",TCPIP*:!/"));	// compressed, no messaging (no receive path)
 }
 
+// General packet mode (docs/spec/aprs.md 9.2): the host's frames are whole over-the-air frames with their FCS, of any
+// addresses and any control / protocol identifiers, at a packet rate; what the demodulator hears goes back the same
+// way. The APRS rules (our callsign, UI + no-layer-3, one frame per 10 s) belong to the APRS mode, not to a TNC
+static void test_kiss_raw(void)
+{
+	reset();
+	aprs_set_test_call("Q1TST");
+	aprs_cfg_t c;
+	aprs_get_cfg(&c);
+	c.kiss = true;
+	c.kiss_raw = true;
+	c.rx_on = true;
+	aprs_set_cfg(&c, now);
+	ax25_frame_t f;
+	uint8_t wire[AX25_FRAME_MAX + 2], kiss[2 * (AX25_FRAME_MAX + 2) + 4], want[KISS_FRAME_MAX + 4];
+
+	// A frame from someone else's call, to anyone, NET/ROM rather than APRS
+	const char *line = "Q9RAW>Q1LINK,QDIGI:raw payload";
+	CHECK(ax25_from_tnc2(line, strlen(line), &f));
+	f.pid = 0xCC;					// NET/ROM: not APRS's no layer 3
+	size_t n = ax25_encode(&f, wire, sizeof(wire));
+	CHECK(n != 0);
+	uint16_t fcs = ax25_fcs(wire, n);
+	wire[n] = (uint8_t)(fcs & 0xFFu);			// the whole over-the-air frame, low byte first
+	wire[n + 1u] = (uint8_t)(fcs >> 8);
+	n += 2u;
+	CHECK(aprs_host_frame(wire, n, now));
+	nframes = 0;
+	CHECK(wait_start(hw.starts + 1, 5000));
+	wait_idle();
+	CHECK(nframes == 1 && strcmp(frames[0], line) == 0);
+
+	// A frame whose FCS doesn't check: refused and counted, nothing on the air
+	aprs_view_t v0, v1;
+	wire[3] ^= 0xFFu;
+	aprs_get_view(&v0);
+	CHECK(!aprs_host_frame(wire, n, now));
+	aprs_get_view(&v1);
+	CHECK(v1.host_in == v0.host_in + 1 && v1.host_dropped == v0.host_dropped + 1);
+	CHECK(nframes == 1);					// and nothing went out
+
+	// The rate: a burst of six, not APRS's three then one per 10 s
+	wire[3] ^= 0xFFu;					// the FCS checks again
+	run(10000);
+	int ok = 0;
+	for (int i = 0; i < 6; i++) {
+		ok += aprs_host_frame(wire, n, now) ? 1 : 0;
+		run(2000);
+	}
+	CHECK(ok == 6);
+
+	// What the demodulator hears that isn't APRS goes to the host whole, its FCS on the end
+	host_out_has("");					// drain the ring
+	uint8_t rx[AX25_FRAME_MAX];
+	const char *heard = "Q9OTHR>Q1LINK,RELAY:from the air";
+	CHECK(ax25_from_tnc2(heard, strlen(heard), &f));
+	f.pid = 0xCC;
+	f.dst.h = true;
+	size_t rn = ax25_encode(&f, rx, sizeof(rx));
+	CHECK(rn != 0);
+	aprs_rx_frame(rx, rn, now);
+	size_t g = aprs_host_frame_take(want, sizeof(want));
+	CHECK(g == rn + 3u);					// the type byte, the frame, the FCS
+	if (g == rn + 3u) {
+		uint16_t wfcs = ax25_fcs(rx, rn);
+		CHECK(want[0] == KISS_CMD_DATA && memcmp(want + 1, rx, rn) == 0);
+		CHECK(want[g - 2u] == (uint8_t)(wfcs & 0xFFu) && want[g - 1u] == (uint8_t)(wfcs >> 8));
+	}
+
+	// A SetHardware 'R' frame turns it off from the host: the APRS rules are back, and a non-APRS frame is dropped
+	const uint8_t off[2] = { KISS_TAG_RAW, 0 };
+	size_t k = kiss_encode(KISS_CMD_SETHW, off, sizeof(off), kiss, sizeof(kiss));
+	aprs_host_feed(kiss, k, now);
+	aprs_get_cfg(&c);
+	CHECK(!c.kiss_raw);
+	host_out_has("");
+	aprs_rx_frame(rx, rn, now);
+	CHECK(aprs_host_frame_take(want, sizeof(want)) == 0);
+	aprs_set_test_call("");
+}
+
 // The transmit queue is one pool: a frame of near the longest kind and the longest of ours fit, two long ones don't
 static void test_queue_pool(void)
 {
@@ -2586,6 +2667,7 @@ int main(void)
 	test_tx_power();
 	test_tx_power_own();
 	test_host_kiss_nmea();
+	test_kiss_raw();
 	test_kiss_shared_decoder();
 	test_queue_pool();
 	test_messages();
